@@ -182809,9 +182809,11 @@ function parseNumbering(xml) {
       continue;
     const levels = /* @__PURE__ */ new Map();
     for (const lvl of children(a, "w:lvl")) {
+      const startVal = Number(attr(child(lvl, "w:start"), "w:val"));
       levels.set(Number(lvl.attrs["w:ilvl"] ?? 0), {
         format: attr(child(lvl, "w:numFmt"), "w:val") ?? "bullet",
-        text: attr(child(lvl, "w:lvlText"), "w:val") ?? ""
+        text: attr(child(lvl, "w:lvlText"), "w:val") ?? "",
+        ...Number.isFinite(startVal) && startVal >= 0 ? { start: startVal } : {}
       });
     }
     abstract.set(id2, levels);
@@ -182819,10 +182821,62 @@ function parseNumbering(xml) {
   for (const num3 of findAll(root, "w:num")) {
     const id2 = num3.attrs["w:numId"];
     const absId = attr(child(num3, "w:abstractNumId"), "w:val");
-    if (id2 !== void 0 && absId !== void 0)
-      out2.set(id2, abstract.get(absId) ?? /* @__PURE__ */ new Map());
+    if (id2 !== void 0 && absId !== void 0) {
+      const base2 = abstract.get(absId);
+      const merged = new Map(base2 ? [...base2.entries()].map(([k, v]) => [k, { ...v }]) : []);
+      for (const ov of children(num3, "w:lvlOverride")) {
+        const ilvl = Number(ov.attrs["w:ilvl"] ?? 0);
+        const startOv = Number(attr(child(ov, "w:startOverride"), "w:val"));
+        const cur = merged.get(ilvl);
+        if (cur && Number.isFinite(startOv) && startOv >= 0) {
+          cur.start = startOv;
+        }
+      }
+      out2.set(id2, merged);
+    }
   }
   return out2;
+}
+function formatNumValue(n, format) {
+  if (n <= 0)
+    return String(n);
+  if (format === "upperLetter" || format === "lowerLetter") {
+    let v = n;
+    let s = "";
+    while (v > 0) {
+      v -= 1;
+      s = String.fromCharCode((format === "upperLetter" ? 65 : 97) + v % 26) + s;
+      v = Math.floor(v / 26);
+    }
+    return s;
+  }
+  if (format === "upperRoman" || format === "lowerRoman") {
+    const vals = [
+      [1e3, "M"],
+      [900, "CM"],
+      [500, "D"],
+      [400, "CD"],
+      [100, "C"],
+      [90, "XC"],
+      [50, "L"],
+      [40, "XL"],
+      [10, "X"],
+      [9, "IX"],
+      [5, "V"],
+      [4, "IV"],
+      [1, "I"]
+    ];
+    let rem = n;
+    let s = "";
+    for (const [v, sym] of vals) {
+      while (rem >= v) {
+        s += sym;
+        rem -= v;
+      }
+    }
+    return format === "lowerRoman" ? s.toLowerCase() : s;
+  }
+  return String(n);
 }
 function styleRole(ctx, styleId) {
   let id2 = styleId;
@@ -184382,6 +184436,9 @@ async function readDocx(bytes, title2) {
           flushList();
           const align = resolved.align && resolved.align !== "left" ? resolved.align : void 0;
           const dir = paragraphDir(pPr);
+          const isNormalPara = role.heading === void 0;
+          const effSpaceBefore = resolved.spaceBefore !== void 0 ? resolved.spaceBefore : isNormalPara && (styles2.normal?.spaceBefore ?? 0) > 0 ? 0 : void 0;
+          const effSpaceAfter = resolved.spaceAfter !== void 0 ? resolved.spaceAfter : isNormalPara && (styles2.normal?.spaceAfter ?? 0) > 0 ? 0 : void 0;
           const commonPagination = {
             ...align ? { align } : {},
             ...dir ? { dir } : {},
@@ -184391,8 +184448,8 @@ async function readDocx(bytes, title2) {
             ...resolved.lineHeight !== void 0 ? { lineHeight: resolved.lineHeight } : {},
             ...resolved.lineHeightPt !== void 0 ? { lineHeightPt: resolved.lineHeightPt } : {},
             ...resolved.lineHeightRule ? { lineHeightRule: resolved.lineHeightRule } : {},
-            ...resolved.spaceBefore !== void 0 ? { spaceBefore: resolved.spaceBefore } : {},
-            ...resolved.spaceAfter !== void 0 ? { spaceAfter: resolved.spaceAfter } : {},
+            ...effSpaceBefore !== void 0 ? { spaceBefore: effSpaceBefore } : {},
+            ...effSpaceAfter !== void 0 ? { spaceAfter: effSpaceAfter } : {},
             ...resolved.keepNext ? { keepNext: true } : {},
             ...resolved.keepLines ? { keepLines: true } : {},
             ...resolved.widowControl === false ? { widowControl: false } : {}
@@ -184402,7 +184459,35 @@ async function readDocx(bytes, title2) {
               const styleRun = resolveRunDefaults(ctx, styleId);
               const baseHeadingColor = styles2[`h${role.heading}`]?.color;
               const headingColor = styleRun.color && styleRun.color !== "#000000" && !isNearWhiteHex(styleRun.color) && styleRun.color.toLowerCase() !== baseHeadingColor?.toLowerCase() ? styleRun.color : void 0;
-              const headingRuns = headingColor ? runs.map((r) => r.color ? r : { ...r, color: headingColor }) : runs;
+              let headingRuns = headingColor ? runs.map((r) => r.color ? r : { ...r, color: headingColor }) : runs;
+              if (numId && numId !== "0") {
+                const lvlMap = ctx.numbering.get(numId);
+                const level = resolved.numLevel ?? 0;
+                const def = lvlMap?.get(level);
+                if (def && def.format !== "none" && def.format !== "bullet" && def.text) {
+                  const counter = counters.get(numId) ?? [];
+                  for (let i = 0; i < level; i += 1) {
+                    if (counter[i] === void 0)
+                      counter[i] = lvlMap?.get(i)?.start ?? 1;
+                  }
+                  counter[level] = counter[level] === void 0 ? def.start ?? 1 : counter[level] + 1;
+                  counter.length = level + 1;
+                  counters.set(numId, counter);
+                  const prefix = def.text.replace(/%([1-9])/g, (_m, d) => {
+                    const idx = Number(d) - 1;
+                    const val = counter[idx] ?? lvlMap?.get(idx)?.start ?? 1;
+                    return formatNumValue(val, lvlMap?.get(idx)?.format ?? "decimal");
+                  }).trim();
+                  const plainHeading = headingRuns.map((r) => r.text).join("").trimStart();
+                  if (prefix && !plainHeading.startsWith(prefix)) {
+                    const firstRun = headingRuns[0];
+                    headingRuns = [
+                      ...firstRun ? [{ ...firstRun, text: `${prefix} ${firstRun.text}` }] : [{ text: `${prefix} ` }],
+                      ...headingRuns.slice(1)
+                    ];
+                  }
+                }
+              }
               const headingBlock = {
                 kind: "heading",
                 level: role.heading,
@@ -201118,9 +201203,143 @@ function pdfFootnotePaginationScript(contentWidthIn, contentHeightIn) {
         var id = r.getAttribute("data-fn-id");
         if (id && fnItems[id] && refs.indexOf(id) === -1) refs.push(id);
       });
-      return { el: el, mt: mt, mb: mb, h: h, refs: refs, isBreak: el.classList.contains("page-break") };
+      var rowHeights = null;
+      var theadH = 0;
+      if (el.tagName === "TABLE"){
+        var th = el.querySelector(":scope > thead");
+        if (th) theadH = th.getBoundingClientRect().height;
+        var tb = el.querySelector(":scope > tbody");
+        if (tb && tb.children.length > 1){
+          rowHeights = Array.prototype.slice.call(tb.children).map(function(tr){
+            var trRefs = [];
+            tr.querySelectorAll("[data-fn-id]").forEach(function(r){
+              var id = r.getAttribute("data-fn-id");
+              if (id && fnItems[id] && trRefs.indexOf(id) === -1) trRefs.push(id);
+            });
+            return { h: tr.getBoundingClientRect().height, refs: trRefs };
+          });
+        }
+      }
+      var listItems = null;
+      if (el.tagName === "UL" || el.tagName === "OL"){
+        if (el.children.length > 1){
+          listItems = Array.prototype.slice.call(el.children).map(function(li){
+            var liRefs = [];
+            li.querySelectorAll("[data-fn-id]").forEach(function(r){
+              var id = r.getAttribute("data-fn-id");
+              if (id && fnItems[id] && liRefs.indexOf(id) === -1) liRefs.push(id);
+            });
+            var lcs = getComputedStyle(li);
+            return {
+              h: li.getBoundingClientRect().height,
+              mt: parseFloat(lcs.marginTop) || 0,
+              mb: parseFloat(lcs.marginBottom) || 0,
+              refs: liRefs
+            };
+          });
+        }
+      }
+      return { el: el, mt: mt, mb: mb, h: h, refs: refs, isBreak: el.classList.contains("page-break"), theadH: theadH, rowHeights: rowHeights, listItems: listItems };
     });
     container.style.width = prevWidth;
+
+    function splitListMetric(m, availH){
+      if (!m.listItems || m.listItems.length < 2) return null;
+      var items = Array.prototype.slice.call(m.el.children);
+      var used = 0;
+      var prevLiMb = 0;
+      var splitAt = 0;
+      var part1Refs = [];
+      var part1FnH = 0;
+      for (var k = 0; k < m.listItems.length; k++){
+        var li = m.listItems[k];
+        var liGap = k === 0 ? 0 : Math.max(prevLiMb, li.mt);
+        var extraFn = 0;
+        li.refs.forEach(function(id){
+          if (!placed[id] && curFns.indexOf(id) === -1 && part1Refs.indexOf(id) === -1){
+            if (curFns.length === 0 && part1Refs.length === 0) extraFn += sepH;
+            extraFn += fnHeights[id] || 16;
+          }
+        });
+        if (used + liGap + li.h + part1FnH + extraFn > availH) break;
+        used += liGap + li.h;
+        prevLiMb = li.mb;
+        part1FnH += extraFn;
+        li.refs.forEach(function(id){ if (part1Refs.indexOf(id) === -1) part1Refs.push(id); });
+        splitAt = k + 1;
+      }
+      if (splitAt < 1 || splitAt >= items.length) return null;
+      var makeList = function(slice, startOffset){
+        var clone = m.el.cloneNode(false);
+        if (clone.tagName === "OL" && startOffset > 0){
+          var origStart = parseInt(m.el.getAttribute("start") || "1", 10) || 1;
+          clone.setAttribute("start", String(origStart + startOffset));
+        }
+        slice.forEach(function(li){ clone.appendChild(li); });
+        return clone;
+      };
+      var part1El = makeList(items.slice(0, splitAt), 0);
+      var part2El = makeList(items.slice(splitAt), splitAt);
+      var remItems = m.listItems.slice(splitAt);
+      var remH = 0;
+      for (var j = 0; j < remItems.length; j++){
+        remH += (j === 0 ? 0 : Math.max(remItems[j - 1].mb, remItems[j].mt)) + remItems[j].h;
+      }
+      var remRefs = [];
+      remItems.forEach(function(x){ x.refs.forEach(function(id){ if (remRefs.indexOf(id) === -1) remRefs.push(id); }); });
+      return {
+        first: { el: part1El, mt: m.mt, mb: 0, h: used, refs: part1Refs, isBreak: false, theadH: 0, rowHeights: null, listItems: null },
+        rest: { el: part2El, mt: 0, mb: m.mb, h: remH, refs: remRefs, isBreak: false, theadH: 0, rowHeights: null, listItems: remItems.length > 1 ? remItems : null }
+      };
+    }
+
+    function splitTableMetric(m, availH){
+      if (!m.rowHeights || m.rowHeights.length < 2) return null;
+      var tb = m.el.querySelector(":scope > tbody");
+      if (!tb) return null;
+      var rows = Array.prototype.slice.call(tb.children);
+      var used = m.theadH;
+      var splitAt = 0;
+      var part1Refs = [];
+      var part1FnH = 0;
+      for (var r = 0; r < m.rowHeights.length; r++){
+        var rh = m.rowHeights[r];
+        var extraFn = 0;
+        rh.refs.forEach(function(id){
+          if (!placed[id] && curFns.indexOf(id) === -1 && part1Refs.indexOf(id) === -1){
+            if (curFns.length === 0 && part1Refs.length === 0) extraFn += sepH;
+            extraFn += fnHeights[id] || 16;
+          }
+        });
+        if (used + rh.h + part1FnH + extraFn > availH) break;
+        used += rh.h;
+        part1FnH += extraFn;
+        rh.refs.forEach(function(id){ if (part1Refs.indexOf(id) === -1) part1Refs.push(id); });
+        splitAt = r + 1;
+      }
+      if (splitAt < 1 || splitAt >= rows.length) return null;
+      var makePart = function(slice){
+        var clone = m.el.cloneNode(false);
+        var cg = m.el.querySelector(":scope > colgroup");
+        if (cg) clone.appendChild(cg.cloneNode(true));
+        var th = m.el.querySelector(":scope > thead");
+        if (th) clone.appendChild(th.cloneNode(true));
+        var nb = document.createElement("tbody");
+        slice.forEach(function(tr){ nb.appendChild(tr); });
+        clone.appendChild(nb);
+        return clone;
+      };
+      var part1El = makePart(rows.slice(0, splitAt));
+      var part2El = makePart(rows.slice(splitAt));
+      var remRowHeights = m.rowHeights.slice(splitAt);
+      var remH = m.theadH + remRowHeights.reduce(function(s, x){ return s + x.h; }, 0);
+      var remRefs = [];
+      remRowHeights.forEach(function(x){ x.refs.forEach(function(id){ if (remRefs.indexOf(id) === -1) remRefs.push(id); }); });
+      return {
+        first: { el: part1El, mt: m.mt, mb: 0, h: used, refs: part1Refs, isBreak: false, theadH: m.theadH, rowHeights: null },
+        rest: { el: part2El, mt: 0, mb: m.mb, h: remH, refs: remRefs, isBreak: false, theadH: m.theadH, rowHeights: remRowHeights.length > 1 ? remRowHeights : null }
+      };
+    }
 
     var pages = [];
     var curBlocks = [];
@@ -201149,12 +201368,42 @@ function pdfFootnotePaginationScript(contentWidthIn, contentHeightIn) {
       var nextH = curH + gap + m.h;
       var nextFnH = curFnH + addFnH;
       if (curBlocks.length > 0 && nextH + nextFnH > pageH){
+        var avail = pageH - curH - gap - curFnH;
+        var split = splitTableMetric(m, avail) || splitListMetric(m, avail);
+        if (split){
+          curBlocks.push(split.first.el);
+          split.first.refs.forEach(function(id){ if (!placed[id]){ curFns.push(id); placed[id] = true; } });
+          flush();
+          metrics.splice(i + 1, 0, split.rest);
+          continue;
+        }
         flush();
         newFns = m.refs.filter(function(id){ return !placed[id]; });
         addFnH = 0;
         if (newFns.length > 0){
           addFnH += sepH;
           newFns.forEach(function(id){ addFnH += fnHeights[id] || 16; });
+        }
+        if (m.h + addFnH > pageH && (m.rowHeights || m.listItems)){
+          var splitFull = splitTableMetric(m, pageH) || splitListMetric(m, pageH);
+          if (splitFull){
+            curBlocks.push(splitFull.first.el);
+            splitFull.first.refs.forEach(function(id){ if (!placed[id]){ curFns.push(id); placed[id] = true; } });
+            flush();
+            metrics.splice(i + 1, 0, splitFull.rest);
+            continue;
+          }
+        }
+        curH = m.h;
+        curFnH = addFnH;
+      } else if (curBlocks.length === 0 && m.h + addFnH > pageH && (m.rowHeights || m.listItems)){
+        var splitEmpty = splitTableMetric(m, pageH) || splitListMetric(m, pageH);
+        if (splitEmpty){
+          curBlocks.push(splitEmpty.first.el);
+          splitEmpty.first.refs.forEach(function(id){ if (!placed[id]){ curFns.push(id); placed[id] = true; } });
+          flush();
+          metrics.splice(i + 1, 0, splitEmpty.rest);
+          continue;
         }
         curH = m.h;
         curFnH = addFnH;
