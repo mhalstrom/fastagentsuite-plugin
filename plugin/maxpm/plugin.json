@@ -1,0 +1,57 @@
+{
+  "contract": 1,
+  "name": "fastagentsuite",
+  "version": "0.1.0",
+  "description": "Local-first Docs, Sheets, and Sites for MaximizePM sessions.",
+  "level": "tool",
+  "hosts": ["127.0.0.1"],
+  "server": {
+    "run": ["node", "server.mjs", "--port", "{port}"],
+    "health": "/health",
+    "start_timeout": 20
+  },
+  "artifacts": {
+    "docs": {
+      "label": "Doc",
+      "view": "/{id}",
+      "version_view": "/{id}?v={version}&ref={ref}",
+      "icon": "▤"
+    },
+    "sheets": {
+      "label": "Sheet",
+      "view": "/{id}",
+      "version_view": "/{id}?v={version}&ref={ref}",
+      "icon": "▦"
+    },
+    "sites": {
+      "label": "Site",
+      "view": "/{id}",
+      "version_view": "/{id}?v={version}&ref={ref}",
+      "icon": "◫"
+    }
+  },
+  "session": {
+    "path": ["bin"],
+    "env": {
+      "FAGENT_URL": "{url}",
+      "FAGENT_ACTOR": "{session}",
+      "FAGENT_ADAPTER": "maxpm",
+      "FAGENT_CHAT_HANDLE": "{session}",
+      "FAGENT_PROJECT": "{project}",
+      "FAGENT_TOKEN_FILE": "{data}/token"
+    },
+    "mcp": {
+      "command": "node",
+      "args": ["{dir}/bin/fagent-mcp.mjs"],
+      "env": {
+        "FAGENT_URL": "{url}",
+        "FAGENT_ACTOR": "{session}",
+        "FAGENT_ADAPTER": "maxpm",
+        "FAGENT_CHAT_HANDLE": "{session}",
+        "FAGENT_PROJECT": "{project}",
+        "FAGENT_TOKEN_FILE": "{data}/token"
+      }
+    },
+    "instructions": "SKILL.md"
+  }
+}
