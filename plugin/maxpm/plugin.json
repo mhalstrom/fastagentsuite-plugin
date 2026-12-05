@@ -1,7 +1,7 @@
 {
   "contract": 1,
   "name": "fastagentsuite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first Docs, Sheets, and Sites for MaximizePM sessions.",
   "level": "tool",
   "hosts": ["127.0.0.1"],
